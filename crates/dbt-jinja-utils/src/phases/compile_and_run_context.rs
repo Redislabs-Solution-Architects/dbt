@@ -1178,6 +1178,7 @@ mod tests {
             )),
             RunFilter {
                 empty: true,
+                empty_marker: false,
                 sample: None,
             },
             None,
