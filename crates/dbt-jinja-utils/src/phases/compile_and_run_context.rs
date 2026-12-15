@@ -12,14 +12,14 @@ use crate::jinja_environment::{JinjaEnv, adapter_api_value};
 use crate::phases::compile::DependencyValidationConfig;
 use crate::phases::{AdapterScope, AdapterScopes};
 use dbt_adapter::load_store::ResultStore;
-use dbt_adapter::relation::RelationObject;
+use dbt_adapter::relation::{Relation, RelationObject};
 use dbt_adapter::{Adapter, AdapterStore, AdapterType};
 use dbt_common::FsResult;
 use dbt_common::once_cell_vars::DISPATCH_CONFIG;
-use dbt_schemas::dbt_types::RelationType;
-use dbt_schemas::filter::{RunFilter, Sample};
 use dbt_schemas::schemas::Nodes;
 use dbt_schemas::state::{DbtProfile, DbtRuntimeConfig, NodeResolverTracker};
+use dbt_schemas_core::dbt_types::RelationType;
+use dbt_schemas_core::filter::{RunFilter, Sample};
 use dbt_telemetry::NodeType;
 use minijinja::arg_utils::ArgParser;
 use minijinja::constants::DIALECT;
@@ -554,6 +554,7 @@ fn relation_for_node_type(relation: MinijinjaValue, node_type: NodeType) -> Mini
 
 /// Respells a resolved relation for `caller_adapter` when it was built for another adapter.
 /// Ephemeral relations pass through: every adapter renders them as `__dbt__cte__<identifier>`.
+/// A source's external location passes through too, since a rebuilt relation would drop it.
 fn for_caller(
     relation: MinijinjaValue,
     caller_adapter: Option<AdapterType>,
@@ -566,6 +567,11 @@ fn for_caller(
         .filter(|object| {
             object.adapter_type() != caller_adapter
                 && object.relation_type() != Some(RelationType::Ephemeral)
+                && object
+                    .inner()
+                    .as_any()
+                    .downcast_ref::<Relation>()
+                    .is_none_or(|relation| relation.external.is_none())
         })
         .map(|object| object.for_adapter(caller_adapter))
         .transpose()?;
@@ -694,9 +700,49 @@ pub struct SourceFunction {
     runtime_config: Arc<DbtRuntimeConfig>,
     microbatch_context: Option<MicrobatchRefContext>,
     validation_config: DependencyValidationConfig,
+    /// Adapter of the node that owns this source context; `source()` spells relations for it.
+    caller_adapter: Option<AdapterType>,
 }
 
 impl SourceFunction {
+    fn parse_arguments(args: &[MinijinjaValue]) -> Result<(String, String), MinijinjaError> {
+        let mut parser = ArgParser::new(args, None);
+        let num_args = parser.positional_len() + parser.kwargs_len();
+        match num_args {
+            0 | 1 => Err(MinijinjaError::new(
+                MinijinjaErrorKind::MissingArgument,
+                "source macro requires 2 arguments: source name and table name",
+            )),
+            2 => {
+                let source_name_value = parser.get::<MinijinjaValue>("source_name")?;
+                let table_name_value = parser.get::<MinijinjaValue>("table_name")?;
+                let source_name = source_name_value.as_str().ok_or_else(|| {
+                    MinijinjaError::new(
+                        MinijinjaErrorKind::InvalidOperation,
+                        format!(
+                            "The source name (first) argument to source() must be a string, got {}",
+                            source_name_value.kind()
+                        ),
+                    )
+                })?;
+                let table_name = table_name_value.as_str().ok_or_else(|| {
+                    MinijinjaError::new(
+                        MinijinjaErrorKind::InvalidOperation,
+                        format!(
+                            "The table name (second) argument to source() must be a string, got {}",
+                            table_name_value.kind()
+                        ),
+                    )
+                })?;
+                Ok((source_name.to_string(), table_name.to_string()))
+            }
+            _ => Err(MinijinjaError::new(
+                MinijinjaErrorKind::TooManyArguments,
+                "source",
+            )),
+        }
+    }
+
     /// Create a new Source with microbatch context for filtering sources.
     ///
     /// This is used during microbatch execution to filter sources to models
@@ -706,6 +752,7 @@ impl SourceFunction {
         package_name: String,
         runtime_config: Arc<DbtRuntimeConfig>,
         microbatch_context: MicrobatchRefContext,
+        caller_adapter: AdapterType,
     ) -> Self {
         Self {
             node_resolver,
@@ -713,6 +760,7 @@ impl SourceFunction {
             runtime_config,
             microbatch_context: Some(microbatch_context),
             validation_config: DependencyValidationConfig::default(),
+            caller_adapter: Some(caller_adapter),
         }
     }
 }
@@ -731,6 +779,7 @@ impl SourceFunction {
             runtime_config,
             microbatch_context: None,
             validation_config: DependencyValidationConfig::default(),
+            caller_adapter: None,
         }
     }
 
@@ -740,6 +789,7 @@ impl SourceFunction {
         package_name: String,
         runtime_config: Arc<DbtRuntimeConfig>,
         validation_config: DependencyValidationConfig,
+        caller_adapter: AdapterType,
     ) -> Self {
         Self {
             node_resolver,
@@ -747,6 +797,7 @@ impl SourceFunction {
             runtime_config,
             microbatch_context: None,
             validation_config,
+            caller_adapter: Some(caller_adapter),
         }
     }
 
@@ -802,41 +853,7 @@ impl Object for SourceFunction {
         args: &[MinijinjaValue],
         listeners: &[Rc<dyn RenderingEventListener>],
     ) -> Result<MinijinjaValue, MinijinjaError> {
-        let mut parser = ArgParser::new(args, None);
-        let num_args = parser.positional_len() + parser.kwargs_len();
-        let (source_name, table_name) = match num_args {
-            0 | 1 => Err(MinijinjaError::new(
-                MinijinjaErrorKind::MissingArgument,
-                "source macro requires 2 arguments: source name and table name",
-            )),
-            2 => {
-                let source_name_value = parser.get::<MinijinjaValue>("source_name")?;
-                let table_name_value = parser.get::<MinijinjaValue>("table_name")?;
-                let source_name = source_name_value.as_str().ok_or_else(|| {
-                    MinijinjaError::new(
-                        MinijinjaErrorKind::InvalidOperation,
-                        format!(
-                            "The source name (first) argument to source() must be a string, got {}",
-                            source_name_value.kind()
-                        ),
-                    )
-                })?;
-                let table_name = table_name_value.as_str().ok_or_else(|| {
-                    MinijinjaError::new(
-                        MinijinjaErrorKind::InvalidOperation,
-                        format!(
-                            "The table name (second) argument to source() must be a string, got {}",
-                            table_name_value.kind()
-                        ),
-                    )
-                })?;
-                Ok((source_name.to_string(), table_name.to_string()))
-            }
-            _ => Err(MinijinjaError::new(
-                MinijinjaErrorKind::TooManyArguments,
-                "source",
-            )),
-        }?;
+        let (source_name, table_name) = Self::parse_arguments(args)?;
         match self
             .node_resolver
             .lookup_source(&self.package_name, &source_name, &table_name)
@@ -847,6 +864,7 @@ impl Object for SourceFunction {
                 }
 
                 self.validate_dependency(&unique_id, &source_name, &table_name)?;
+                let relation = for_caller(relation, self.caller_adapter)?;
 
                 // Apply microbatch filtering if we have a microbatch context and
                 // the referenced source has event_time configured
@@ -1163,8 +1181,7 @@ mod tests {
     use dbt_test_utils::TestEnvGuard;
     use std::env;
 
-    #[test]
-    fn unit_test_fixture_relations_ignore_invocation_empty_filter() {
+    fn empty_fixture_resolver() -> Arc<crate::node_resolver::NodeResolver> {
         use crate::node_resolver::NodeResolver;
         use dbt_adapter::relation::Relation;
         use dbt_adapter_core::AdapterType;
@@ -1204,7 +1221,13 @@ mod tests {
                 ModelStatus::Enabled,
             )],
         );
-        let resolver = Arc::new(resolver);
+        Arc::new(resolver)
+    }
+
+    #[test]
+    fn unit_test_fixture_relations_ignore_invocation_empty_filter() {
+        use dbt_adapter_core::AdapterType;
+        let resolver = empty_fixture_resolver();
         for (node_type, expected_empty) in [(NodeType::UnitTest, false), (NodeType::Model, true)] {
             let validation = DependencyValidationConfig {
                 node_type,
@@ -1248,6 +1271,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A DuckDB source's external location is kept for a caller on another adapter.
+    #[test]
+    fn for_caller_keeps_an_external_source_relation() {
+        let relation = |external: Option<&str>| {
+            let relation = Relation::new(
+                AdapterType::DuckDB,
+                "main".to_string(),
+                "raw".to_string(),
+                "orders".to_string(),
+            );
+            let relation = match external {
+                Some(external) => relation.with_external(external),
+                None => relation,
+            };
+            RelationObject::new(Arc::new(relation)).into_value()
+        };
+        let for_snowflake = |value: MinijinjaValue| {
+            let value = for_caller(value, Some(AdapterType::Snowflake)).unwrap();
+            let object = value.downcast_object_ref::<RelationObject>().unwrap();
+            (object.adapter_type(), object.render_self_as_str())
+        };
+        assert_eq!(
+            for_snowflake(relation(Some("read_csv('orders.csv')"))),
+            (AdapterType::DuckDB, "read_csv('orders.csv')".to_string())
+        );
+        assert_eq!(for_snowflake(relation(None)).0, AdapterType::Snowflake);
     }
 
     #[test]

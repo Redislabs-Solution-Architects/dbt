@@ -22,6 +22,10 @@ use std::sync::{LazyLock, Once};
 
 type YmlValue = dbt_yaml::Value;
 
+mod connection_keys;
+mod redis;
+pub use redis::{RedisAdbcDbConfig, RedisTransport};
+
 pub type ProfileName = String;
 pub type TargetName = String;
 pub type DefaultTargetName = String;
@@ -217,217 +221,36 @@ impl DbConfig {
     /// adapter without having to construct one.
     pub fn connection_keys_for(adapter_type: AdapterType) -> &'static [&'static str] {
         match adapter_type {
-            AdapterType::Snowflake => &[
-                "account",
-                "user",
-                "database",
-                "warehouse",
-                "role",
-                "schema",
-                "authenticator",
-                "oauth_client_id",
-                "query_tag",
-                "client_session_keep_alive",
-                "host",
-                "port",
-                "proxy_host",
-                "proxy_port",
-                "protocol",
-                "connect_retries",
-                "connect_timeout",
-                "retry_on_database_errors",
-                "retry_all",
-                "insecure_mode",
-                "reuse_connections",
-                "application_name",
-            ],
-            AdapterType::Postgres => &[
-                "host",
-                "port",
-                "user",
-                "database",
-                "schema",
-                "connect_timeout",
-                "role",
-                "search_path",
-                "keepalives_idle",
-                "sslmode",
-                "sslcert",
-                "sslkey",
-                "sslrootcert",
-                "application_name",
-                "retries",
-            ],
-            AdapterType::Bigquery => &[
-                "method",
-                "database",
-                "execution_project",
-                "schema",
-                "api_endpoint",
-                "storage_read_api_endpoint",
-                "location",
-                "priority",
-                "maximum_bytes_billed",
-                "impersonate_service_account",
-                "job_retry_deadline_seconds",
-                "job_retries",
-                "job_creation_timeout_seconds",
-                "job_execution_timeout_seconds",
-                "reservation",
-                "timeout_seconds",
-                "client_id",
-                "token_uri",
-                "compute_region",
-                "dataproc_cluster_name",
-                "gcs_bucket",
-                "submission_method",
-                "dataproc_batch",
-            ],
-            AdapterType::Redshift => &[
-                "host",
-                "user",
-                "port",
-                "database",
-                "method",
-                "cluster_id",
-                "iam_profile",
-                "schema",
-                "sslmode",
-                "region",
-                "sslmode",
-                "autocreate",
-                "db_groups",
-                "ra3_node",
-                "datasharing",
-                "drop_without_cascade",
-                "connect_timeout",
-                "role",
-                "retries",
-                "retry_all",
-                "autocommit",
-                "access_key_id",
-                "is_serverless",
-                "serverless_work_group",
-                "serverless_acct_id",
-            ],
+            AdapterType::Snowflake => connection_keys::SNOWFLAKE,
+            AdapterType::Postgres => connection_keys::POSTGRES,
+            AdapterType::Bigquery => connection_keys::BIGQUERY,
+            AdapterType::Redshift => connection_keys::REDSHIFT,
             AdapterType::Databricks => &["host", "http_path", "schema"],
             // TODO: Salesforce connection keys
             AdapterType::Salesforce => &["login_url", "database", "data_transform_run_timeout"],
             // `secrets` and `motherduck_token` are deliberately absent: these keys
             // reach `dbt debug`'s connection display, which must not print
             // credentials. See `connection_keys_never_expose_a_credential`.
-            AdapterType::DuckDB => &[
-                "path",
-                "database",
-                "schema",
-                "extensions",
-                "settings",
-                "attach",
-            ],
+            AdapterType::DuckDB => connection_keys::DUCK_DB,
             // `token` and `fivetran_credential` are deliberately absent, for the
             // same reason.
-            AdapterType::LakeCompute => &[
-                "path",
-                "database",
-                "schema",
-                "base_url",
-                "method",
-                "organization",
-                "fivetran_auth_url",
-            ],
+            AdapterType::LakeCompute => connection_keys::LAKE_COMPUTE,
             // Adapter types with no `DbConfig` variant, so nothing to display.
             AdapterType::Athena
             | AdapterType::Starburst
             | AdapterType::Dremio
             | AdapterType::Oracle => &[],
-            AdapterType::Spark => &[
-                "method",
-                "host",
-                "port",
-                "schema",
-                "endpoint",
-                "workspaceid",
-                "lakehouse",
-                "lakehouseid",
-                "lakehouse_schemas",
-                "authentication",
-                "tenant_id",
-                "client_id",
-            ],
+            AdapterType::Spark => connection_keys::SPARK,
             AdapterType::Trino => TRINO_CONNECTION_KEYS,
             // TODO: Datafusion connection keys
             AdapterType::Datafusion => &[],
-            AdapterType::Fabric => &[
-                "server",
-                "database",
-                "schema",
-                "warehouse_snapshot_name",
-                "snapshot_timestamp",
-                "UID",
-                "workspace_id",
-                "authentication",
-                "retries",
-                "login_timeout",
-                "query_timeout",
-                "trace_flag",
-                "encrypt",
-                "trust_cert",
-                "api_url",
-            ],
-            AdapterType::RedisAdbc => &["driver", "database", "schema", "threads", "time_zone"],
-            AdapterType::Exasol => &[
-                "host",
-                "port",
-                "user",
-                "schema",
-                "encryption",
-                "certificate_validation",
-                "certificate_fingerprint",
-                "connection_timeout",
-                "query_timeout",
-                "idle_timeout",
-            ],
-            AdapterType::ClickHouse => &[
-                "database",
-                "schema",
-                "driver",
-                "host",
-                "port",
-                "user",
-                "cluster",
-                "verify",
-                "secure",
-                "client_cert",
-                "client_cert_key",
-                "retries",
-                "compression",
-                "connect_timeout",
-                "send_receive_timeout",
-                "cluster_mode",
-                "use_lw_deletes",
-                "check_exchange",
-                "local_suffix",
-                "local_db_prefix",
-                "allow_automatic_deduplication",
-                "custom_settings",
-                "database_engine",
-                "threads",
-                "sync_request_timeout",
-                "compress_block_size",
-            ],
+            AdapterType::Fabric => connection_keys::FABRIC,
+            AdapterType::RedisAdbc => connection_keys::REDIS_ADBC,
+            AdapterType::Exasol => connection_keys::EXASOL,
+            AdapterType::ClickHouse => connection_keys::CLICK_HOUSE,
             // `token` is deliberately absent: dbt debug prints these values.
             // `user` is absent because a MotherDuck profile has no username.
-            AdapterType::MotherDuck => &[
-                "host",
-                "port",
-                "database",
-                "schema",
-                "sslrootcert",
-                "connect_timeout",
-                "region",
-                "session_name",
-                "attach_mode",
-            ],
+            AdapterType::MotherDuck => connection_keys::MOTHER_DUCK,
         }
     }
 
@@ -989,7 +812,7 @@ pub struct PostgresDbConfig {
     pub method: Option<String>,
     pub host: Option<String>, // Setting as Option but required as of dbt 1.7.1
     pub user: Option<String>, // Setting as Option but required as of dbt 1.7.1
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", alias = "pass")]
     pub password: Option<String>,
 }
 
@@ -1306,6 +1129,17 @@ pub struct LakeComputeConfig {
     /// BigQuery connection, in `project.location.connection_id` form.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bigquery_connection: Option<String>,
+    /// How many times opening a connection that fails with a transient error is
+    /// retried. Default: `retries`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connect_retries: Option<i64>,
+    /// How many times a query that fails with a transient error is retried.
+    /// Default: `retries`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query_retries: Option<i64>,
+    /// Default of `connect_retries` and `query_retries`. Default: 5.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retries: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1614,53 +1448,6 @@ pub struct FabricDbConfig {
     pub api_url: Option<String>, // default = "https://api.fabric.microsoft.com/v1"
 }
 
-/// Wire protocol; the SQL dialect and adapter identity remain Redis.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, DbtSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum RedisTransport {
-    Redis,
-    Flightsql,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, DbtSchema, Merge)]
-#[merge(strategy = merge_strategies_extend::overwrite_option)]
-#[serde(rename_all = "snake_case")]
-pub struct RedisAdbcDbConfig {
-    #[serde(flatten)]
-    #[merge(strategy = merge_strategies_extend::overwrite_always)]
-    pub extra: HashMap<String, YmlValue>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub driver: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub transport: Option<RedisTransport>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tls_ca_file: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub uri: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub username: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub password: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub database: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub schema: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub time_zone: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub threads: Option<StringOrInteger>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub aggregate_pushdown: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rename_rekey: Option<YmlValue>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub read_timeout: Option<YmlValue>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub write_timeout: Option<YmlValue>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub driver_options: Option<HashMap<String, YmlValue>>,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, DbtSchema, Merge)]
 #[merge(strategy = merge_strategies_extend::overwrite_option)]
 #[serde(rename_all = "snake_case")]
@@ -1853,7 +1640,7 @@ pub struct ClickHouseDbConfig {
 #[merge(strategy = merge_strategies_extend::overwrite_option)]
 #[serde(rename_all = "snake_case")]
 pub struct MotherDuckDbConfig {
-    /// Optional explicit endpoint. Without it the driver derives the hostname
+    /// Optional explicit server host. Without it the driver derives the hostname
     /// from `region`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
@@ -1872,6 +1659,8 @@ pub struct MotherDuckDbConfig {
     pub sslrootcert: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connect_timeout: Option<StringOrInteger>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<HashMap<String, YmlValue>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub threads: Option<StringOrInteger>,
     /// MotherDuck region. Required even with `host`: tokens are keyed by
@@ -2323,6 +2112,19 @@ fn spark_target_context(
     }))
 }
 
+fn target_threads(threads: Option<StringOrInteger>) -> Result<Option<u16>, String> {
+    match threads {
+        Some(StringOrInteger::String(threads)) => Some(
+            threads
+                .parse::<u16>()
+                .map_err(|_| "threads must be a positive integer".to_string()),
+        )
+        .transpose(),
+        Some(StringOrInteger::Integer(threads)) => Ok(Some(threads as u16)),
+        None => Ok(None),
+    }
+}
+
 fn missing(field: &str) -> String {
     format!("In file `profiles.yml`, field `{field}` is required.")
 }
@@ -2593,15 +2395,7 @@ impl TryFrom<DbConfig> for TargetContext {
                     }),
                     schema: config.schema.unwrap_or_else(|| "main".to_string()),
                     type_: adapter_type,
-                    threads: match config.threads {
-                        Some(StringOrInteger::String(threads)) => Some(
-                            threads
-                                .parse::<u16>()
-                                .map_err(|_| "threads must be a positive integer".to_string())?,
-                        ),
-                        Some(StringOrInteger::Integer(threads)) => Some(threads as u16),
-                        None => None,
-                    },
+                    threads: target_threads(config.threads)?,
                 },
             })),
 
@@ -2617,15 +2411,7 @@ impl TryFrom<DbConfig> for TargetContext {
                         }),
                         schema: config.schema.unwrap_or_else(|| "main".to_string()),
                         type_: adapter_type,
-                        threads: match config.threads {
-                            Some(StringOrInteger::String(threads)) => {
-                                Some(threads.parse::<u16>().map_err(|_| {
-                                    "threads must be a positive integer".to_string()
-                                })?)
-                            }
-                            Some(StringOrInteger::Integer(threads)) => Some(threads as u16),
-                            None => None,
-                        },
+                        threads: target_threads(config.threads)?,
                     },
                 }))
             }
@@ -2646,37 +2432,7 @@ impl TryFrom<DbConfig> for TargetContext {
                     authentication,
                 }))
             }
-            DbConfig::Redis_adbc(config) => {
-                if !config.extra.is_empty() {
-                    return Err("Unsupported Redis profile option".to_string());
-                }
-                if config
-                    .database
-                    .as_deref()
-                    .is_some_and(|database| database != "redis")
-                {
-                    return Err("Redis only supports the redis catalog".to_string());
-                }
-                Ok(TargetContext::RedisAdbc(CommonTargetContext {
-                    database: config.database.unwrap_or_else(|| "redis".to_string()),
-                    schema: config.schema.unwrap_or_else(|| "public".to_string()),
-                    type_: adapter_type,
-                    threads: config
-                        .threads
-                        .map(|value| {
-                            value
-                                .to_string()
-                                .parse::<u16>()
-                                .ok()
-                                .filter(|n| *n > 0)
-                                .ok_or_else(|| {
-                                    "Redis 'threads' must be a positive integer below 65536"
-                                        .to_string()
-                                })
-                        })
-                        .transpose()?,
-                }))
-            }
+            DbConfig::Redis_adbc(config) => config.into_target(adapter_type),
 
             DbConfig::Exasol(config) => Ok(TargetContext::Exasol(ExasolTargetEnv {
                 host: config.host.clone(),
@@ -2832,6 +2588,22 @@ validate_connection: false
             Some("oauth")
         );
         assert!(mapping.get("roles").is_some());
+    }
+
+    #[test]
+    fn postgres_profile_pass_alias_maps_to_password() {
+        let config: DbConfig =
+            dbt_yaml::from_str("type: postgres\nhost: h\nuser: u\npass: secret\n").unwrap();
+        let DbConfig::Postgres(ref p) = config else {
+            panic!("Expected Postgres config");
+        };
+        assert_eq!(p.password.as_deref(), Some("secret"));
+        let mapping = config.to_mapping().unwrap();
+        assert_eq!(
+            mapping.get("password").and_then(YmlValue::as_str),
+            Some("secret")
+        );
+        assert!(mapping.get("pass").is_none());
     }
 
     #[test]
@@ -3830,73 +3602,5 @@ threads: 8
             duckdb_path_only.profile_database_and_schema(),
             pair("jaffle_shop", "public")
         );
-    }
-}
-
-#[cfg(test)]
-mod redis_adbc_tests {
-    use super::*;
-
-    #[test]
-    fn flight_profile_is_typed_and_target_has_no_client_credentials() {
-        let config: DbConfig = dbt_yaml::from_str("type: redis_adbc\ntransport: flightsql\nuri: grpc+tls://localhost:8815\npassword: secret-value\ntls_ca_file: /private/ca.pem\ndriver_options: {adbc.flight.sql.rpc.timeout_seconds.query: 30}\n").unwrap();
-        let DbConfig::Redis_adbc(ref redis) = config else {
-            panic!("Redis expected")
-        };
-        assert_eq!(redis.transport, Some(RedisTransport::Flightsql));
-        let target = dbt_yaml::to_string(&TargetContext::try_from(config).unwrap()).unwrap();
-        for secret in [
-            "secret-value",
-            "grpc+tls",
-            "/private/ca.pem",
-            "driver_options",
-        ] {
-            assert!(!target.contains(secret));
-        }
-        assert!(dbt_yaml::from_str::<DbConfig>("type: redis_adbc\ntransport: invalid\n").is_err());
-    }
-
-    #[test]
-    fn native_profile_round_trips_and_hides_credentials_from_target() {
-        let config: DbConfig = dbt_yaml::from_str(
-            "type: redis_adbc\ndriver: /tmp/libadbc_driver_redis.so\nuri: redis://alice:uri-secret@localhost:6379/0\nusername: alice\npassword: profile-secret\nschema: analytics\nthreads: 2\n"
-        ).unwrap();
-        assert_eq!(config.adapter_type(), AdapterType::RedisAdbc);
-        assert_eq!(config.get_database_or_default(), "redis");
-        assert!(config.get_unique_field().is_none());
-        let serialized = dbt_yaml::to_string(&config).unwrap();
-        let parsed: DbConfig = dbt_yaml::from_str(&serialized).unwrap();
-        assert_eq!(parsed, config);
-        let context = TargetContext::try_from(config).unwrap();
-        let serialized = dbt_yaml::to_string(&context).unwrap();
-        assert!(serialized.contains("type: redis_adbc"));
-        assert!(serialized.contains("schema: analytics"));
-        assert!(serialized.contains("database: redis"));
-        assert!(serialized.contains("threads: 2"));
-        assert!(!serialized.contains("secret"));
-        for key in DbConfig::connection_keys_for(AdapterType::RedisAdbc) {
-            assert!(!["uri", "password"].contains(key));
-        }
-    }
-
-    #[test]
-    fn profile_defaults_and_thread_validation() {
-        for threads in ["0", "-1", "65536", "abc"] {
-            let config: DbConfig =
-                dbt_yaml::from_str(&format!("type: redis_adbc\nthreads: {threads}\n")).unwrap();
-            assert!(TargetContext::try_from(config).is_err());
-        }
-        let config: DbConfig = dbt_yaml::from_str("type: redis_adbc\n").unwrap();
-        let TargetContext::RedisAdbc(context) = TargetContext::try_from(config).unwrap() else {
-            panic!("Redis context expected")
-        };
-        assert_eq!(context.database, "redis");
-        assert_eq!(context.schema, "public");
-        let config =
-            dbt_yaml::from_str::<DbConfig>("type: redis_adbc\nunknown_option: true\n").unwrap();
-        assert!(TargetContext::try_from(config).is_err());
-        assert!(dbt_yaml::from_str::<DbConfig>("type: unknown_redis\n").is_err());
-        let config: DbConfig = dbt_yaml::from_str("type: redis_adbc\ndatabase: other\n").unwrap();
-        assert!(TargetContext::try_from(config).is_err());
     }
 }
